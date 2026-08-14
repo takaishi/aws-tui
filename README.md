@@ -1,6 +1,6 @@
 # aws-tui
 
-A collection of TUI tools for AWS services. Each tool is distributed as its own binary from this repository.
+A collection of TUI tools for AWS services. Each tool is distributed as its own binary from this repository, and all of them are also reachable through the `aws-tui` wrapper command as subcommands.
 
 | Tool | Description |
 | --- | --- |
@@ -11,6 +11,46 @@ A collection of TUI tools for AWS services. Each tool is distributed as its own 
 | [aws-ec2-tui](#aws-ec2-tui) | Browse Amazon EC2 instances |
 | [aws-route53-tui](#aws-route53-tui) | Browse Amazon Route 53 hosted zones and records |
 | [aws-cloudwatch-logs-tui](#aws-cloudwatch-logs-tui) | Browse Amazon CloudWatch Logs groups and streams |
+
+## aws-tui
+
+A wrapper command that dispatches to each of the tools above as a subcommand, so a single binary can be installed instead of one per service.
+
+### Install
+
+Homebrew:
+
+```bash
+brew install --cask takaishi/tap/aws-tui
+```
+
+Go:
+
+```bash
+go install github.com/takaishi/aws-tui/cmd/aws-tui@latest
+```
+
+Prebuilt binaries are also available on the [releases page](https://github.com/takaishi/aws-tui/releases).
+
+### Usage
+
+```bash
+aws-tui <command> [--profile <profile>] [--region <region>]
+```
+
+| Command | Equivalent to |
+| --- | --- |
+| `aws-tui parameter-store` | `aws-parameter-store-tui` |
+| `aws-tui secrets-manager` | `aws-secrets-manager-tui` |
+| `aws-tui ecs [--cluster <cluster>]` | `aws-ecs-tui` |
+| `aws-tui security-group` | `aws-security-group-tui` |
+| `aws-tui ec2` | `aws-ec2-tui` |
+| `aws-tui route53` | `aws-route53-tui` |
+| `aws-tui cloudwatch-logs` | `aws-cloudwatch-logs-tui` |
+
+Run `aws-tui <command> --help` for a command's flags.
+
+Run `aws-tui` with no arguments to pick a command from an fzf-style fuzzy-filterable list instead.
 
 ## aws-parameter-store-tui
 

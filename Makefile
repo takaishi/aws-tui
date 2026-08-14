@@ -7,6 +7,7 @@ build:
 	go build -o dist/aws-ec2-tui ./cmd/aws-ec2-tui
 	go build -o dist/aws-route53-tui ./cmd/aws-route53-tui
 	go build -o dist/aws-cloudwatch-logs-tui ./cmd/aws-cloudwatch-logs-tui
+	go build -o dist/aws-tui ./cmd/aws-tui
 
 .PHONY: install
 install:
