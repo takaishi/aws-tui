@@ -116,36 +116,23 @@ func (c *Client) PutApprovalResult(ctx context.Context, pipeline, stage, action,
 	return err
 }
 
-// recentExecutionsConcurrency bounds parallel ListPipelineExecutions calls
-// when summarizing every pipeline, to stay clear of API throttling.
-const recentExecutionsConcurrency = 8
+// pipelineConcurrency bounds parallel per-pipeline API calls when
+// summarizing every pipeline, to stay clear of API throttling.
+const pipelineConcurrency = 8
 
-// RecentExecutions fetches the latest n executions of each pipeline in
-// parallel. A pipeline whose lookup failed maps to its error instead.
-func (c *Client) RecentExecutions(ctx context.Context, pipelines []string, n int32) (map[string][]types.PipelineExecutionSummary, map[string]error) {
-	var (
-		mu   sync.Mutex
-		wg   sync.WaitGroup
-		sem  = make(chan struct{}, recentExecutionsConcurrency)
-		res  = make(map[string][]types.PipelineExecutionSummary, len(pipelines))
-		errs = make(map[string]error)
-	)
-	for _, name := range pipelines {
+// forEachPipeline runs fn for each pipeline name in parallel, at most
+// pipelineConcurrency at a time, and waits for all of them.
+func forEachPipeline(names []string, fn func(name string)) {
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, pipelineConcurrency)
+	for _, name := range names {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			execs, err := c.ListPipelineExecutions(ctx, name, n)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				errs[name] = err
-				return
-			}
-			res[name] = execs
+			fn(name)
 		}()
 	}
 	wg.Wait()
-	return res, errs
 }

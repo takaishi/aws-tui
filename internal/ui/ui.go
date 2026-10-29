@@ -34,7 +34,11 @@ type Item struct {
 	// part of fuzzy matching.
 	Prefix string
 	// Meta is shown dimmed in parentheses after the name in the list view.
-	Meta   string
+	Meta string
+	// Cells, when set, are shown after the name as table columns instead
+	// of Meta: if any item of a screen has Cells, prefixes, names and each
+	// column are padded to the widest in that screen so rows line up.
+	Cells  []string
 	Fields []Field
 	// Sensitive values are masked in the detail view until revealed.
 	Sensitive bool
@@ -188,14 +192,38 @@ type frame struct {
 	offset   int
 	// refreshGen identifies the frame's current background refresh chain.
 	refreshGen int
+	// table is set when any item has Cells; the widths below are the
+	// widest prefix, name and cell per column, for aligning rows.
+	table   bool
+	prefixW int
+	nameW   int
+	cellW   []int
 }
 
 func (f *frame) setItems(items []Item) {
 	f.items = items
 	f.names = make([]string, len(items))
+	f.table, f.prefixW, f.nameW, f.cellW = false, 0, 0, nil
 	for i, item := range items {
 		f.names[i] = item.Name
+		f.table = f.table || len(item.Cells) > 0
+		f.prefixW = max(f.prefixW, lipgloss.Width(item.Prefix))
+		f.nameW = max(f.nameW, lipgloss.Width(item.Name))
+		for ci, cell := range item.Cells {
+			if ci == len(f.cellW) {
+				f.cellW = append(f.cellW, 0)
+			}
+			f.cellW[ci] = max(f.cellW[ci], lipgloss.Width(cell))
+		}
 	}
+}
+
+// padRight pads s with spaces to display width w.
+func padRight(s string, w int) string {
+	if d := w - lipgloss.Width(s); d > 0 {
+		return s + strings.Repeat(" ", d)
+	}
+	return s
 }
 
 // replaceItems swaps in refreshed items, keeping the cursor on the item it
@@ -1023,6 +1051,26 @@ func (m model) renderLine(f *frame, i int, focused bool) string {
 		meta = " " + metaStyle.Render("("+item.Meta+")")
 	}
 	prefix := item.Prefix
+	if f.table {
+		// Table rows: aligned prefix, name, and columns. The first column
+		// is shown at normal brightness, the rest dimmed; the last one
+		// isn't padded so lines don't carry trailing blanks.
+		prefix = padRight(prefix, f.prefixW)
+		var b strings.Builder
+		b.WriteString(strings.Repeat(" ", f.nameW-lipgloss.Width(item.Name)))
+		for ci, cell := range item.Cells {
+			b.WriteString("  ")
+			if ci < len(item.Cells)-1 {
+				cell = padRight(cell, f.cellW[ci])
+			}
+			if ci == 0 {
+				b.WriteString(cell)
+			} else {
+				b.WriteString(metaStyle.Render(cell))
+			}
+		}
+		meta = b.String()
+	}
 	if i == f.cursor {
 		if focused {
 			name := lipgloss.StyleRunes(item.Name, li.matchedRunes, selectedMatchedStyle, selectedStyle)

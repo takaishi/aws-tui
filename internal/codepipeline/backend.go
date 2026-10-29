@@ -29,18 +29,22 @@ func pipelinesScreen(c *Client, region string) *ui.Screen {
 			for i, p := range pipelines {
 				names[i] = aws.ToString(p.Name)
 			}
-			latest, errs := c.RecentExecutions(ctx, names, 1)
+			statuses := make(map[string]*pipelineStatus, len(names))
+			for _, name := range names {
+				statuses[name] = &pipelineStatus{}
+			}
+			// Each goroutine writes only its own pre-allocated status.
+			forEachPipeline(names, func(name string) {
+				statuses[name].load(ctx, c, name)
+			})
 			now := time.Now()
 			items := make([]ui.Item, 0, len(pipelines))
 			for _, name := range names {
-				icon, meta := latestIcon(latest[name]), pipelineMeta(latest[name], now)
-				if err := errs[name]; err != nil {
-					icon, meta = statusIcon("unknown"), "status unavailable: "+err.Error()
-				}
+				icon, cells := statuses[name].summary(now)
 				items = append(items, ui.Item{
 					Name:   name,
 					Prefix: icon + " ",
-					Meta:   meta,
+					Cells:  cells,
 					// Opening a pipeline costs two API calls and auto-
 					// refreshes; only do that on enter/→.
 					NoPreview: true,
@@ -54,13 +58,124 @@ func pipelinesScreen(c *Client, region string) *ui.Screen {
 	}
 }
 
-// pipelineMeta summarizes a pipeline's latest execution (execs are newest
-// first), e.g. "Succeeded · 8 days ago · Source a1b2c3d4: Fix login redirect (#128)".
-func pipelineMeta(execs []types.PipelineExecutionSummary, now time.Time) string {
-	if len(execs) == 0 {
-		return "no executions"
+// pipelineStatus is what the pipeline list shows for one pipeline: its
+// latest execution and, while that execution is unfinished or after it
+// failed, the stage it is at.
+type pipelineStatus struct {
+	latest *types.PipelineExecutionSummary
+	// stages is only fetched when the stage matters (see needsStage).
+	stages []types.StageState
+	err    error
+}
+
+func (p *pipelineStatus) load(ctx context.Context, c *Client, name string) {
+	execs, err := c.ListPipelineExecutions(ctx, name, 1)
+	if err != nil {
+		p.err = err
+		return
 	}
-	return executionMeta(execs[0], now)
+	if len(execs) == 0 {
+		return
+	}
+	p.latest = &execs[0]
+	if needsStage(p.latest.Status) {
+		// The stage is extra detail; show the row without it on error.
+		p.stages, _ = c.GetPipelineState(ctx, name)
+	}
+}
+
+// needsStage reports whether the current stage is worth fetching for an
+// execution in this status. A succeeded execution ran every stage.
+func needsStage(s types.PipelineExecutionStatus) bool {
+	switch s {
+	case types.PipelineExecutionStatusInProgress, types.PipelineExecutionStatusStopping,
+		types.PipelineExecutionStatusStopped, types.PipelineExecutionStatusFailed:
+		return true
+	}
+	return false
+}
+
+// summary returns the row's status icon and table cells: status (with
+// the current stage and action while unfinished or after a failure, e.g.
+// "InProgress at Plan › terraform-plan"), start time, and source
+// revision. An execution waiting on a manual approval shows ⏳ and
+// "Waiting for approval at <stage> › <action>".
+func (p *pipelineStatus) summary(now time.Time) (icon string, cells []string) {
+	switch {
+	case p.err != nil:
+		return statusIcon("unknown"), []string{"status unavailable: " + p.err.Error()}
+	case p.latest == nil:
+		return statusIcon("not run"), []string{"no executions"}
+	}
+	e := *p.latest
+	icon = statusIcon(string(e.Status))
+	status := string(e.Status)
+	if pos := currentPosition(p.stages, aws.ToString(e.PipelineExecutionId)); pos.stage != "" {
+		if pos.approval {
+			icon, status = waitStyle.Render("⏳"), "Waiting for approval"
+		}
+		status += " at " + pos.stage
+		if len(pos.actions) > 0 {
+			status += " › " + strings.Join(pos.actions, ", ")
+		}
+	}
+	return icon, executionCells(status, e, now)
+}
+
+// executionCells are the table cells of an execution row: status, start
+// time, and source revision (empty cells keep the columns aligned).
+func executionCells(status string, e types.PipelineExecutionSummary, now time.Time) []string {
+	started := ""
+	if e.StartTime != nil {
+		started = relativeTime(*e.StartTime, now)
+	}
+	return []string{status, started, sourceRevision(e.SourceRevisions)}
+}
+
+// position is where an execution is in the pipeline.
+type position struct {
+	stage string
+	// actions are the stage's actions that are running, failed, or
+	// waiting for approval (parallel actions can be several).
+	actions  []string
+	approval bool
+}
+
+// currentPosition finds where the given execution is in the pipeline
+// state: the stage it is running, waiting, failed, or stopped in, and the
+// actions there that need attention.
+func currentPosition(stages []types.StageState, executionID string) position {
+	if executionID == "" {
+		return position{}
+	}
+	for _, st := range stages {
+		le := st.LatestExecution
+		if le == nil || aws.ToString(le.PipelineExecutionId) != executionID {
+			continue
+		}
+		if le.Status == types.StageExecutionStatusSucceeded || le.Status == types.StageExecutionStatusSkipped {
+			continue
+		}
+		pos := position{stage: aws.ToString(st.StageName)}
+		// Action states don't say which execution they belong to; actions
+		// not yet reached in this run still show their previous result.
+		// So only pick actions whose status matches the stage's: running
+		// ones in a running stage, failed ones in a failed stage.
+		want := types.ActionExecutionStatusInProgress
+		if le.Status == types.StageExecutionStatusFailed {
+			want = types.ActionExecutionStatusFailed
+		}
+		for _, as := range st.ActionStates {
+			ae := as.LatestExecution
+			if ae == nil || ae.Status != want {
+				continue
+			}
+			pos.approval = pos.approval || isPendingApproval(as)
+			pos.actions = append(pos.actions, aws.ToString(as.ActionName))
+		}
+		return pos
+	}
+	return position{}
 }
 
 func executionMeta(e types.PipelineExecutionSummary, now time.Time) string {
@@ -72,15 +187,6 @@ func executionMeta(e types.PipelineExecutionSummary, now time.Time) string {
 		parts = append(parts, rev)
 	}
 	return strings.Join(parts, " · ")
-}
-
-// latestIcon is the colored status icon of the latest execution (execs
-// are newest first), shown at the left edge of the pipeline list.
-func latestIcon(execs []types.PipelineExecutionSummary) string {
-	if len(execs) == 0 {
-		return statusIcon("not run")
-	}
-	return statusIcon(string(execs[0].Status))
 }
 
 // pipelineScreen shows the pipeline the way the console does: its latest
@@ -376,14 +482,16 @@ func executionsScreen(c *Client, pipeline string) *ui.Screen {
 			items := make([]ui.Item, 0, len(execs))
 			for _, e := range execs {
 				id := aws.ToString(e.PipelineExecutionId)
-				meta := executionMeta(e, now)
-				if t := e.Trigger; t != nil && t.TriggerType != "" {
-					meta += " · " + string(t.TriggerType)
+				trigger := ""
+				if t := e.Trigger; t != nil {
+					trigger = string(t.TriggerType)
 				}
+				cells := executionCells(string(e.Status), e, now)
+				cells = append(cells[:2], trigger, cells[2])
 				items = append(items, ui.Item{
 					Name:      id,
 					Prefix:    statusIcon(string(e.Status)) + " ",
-					Meta:      meta,
+					Cells:     cells,
 					CopyValue: id,
 					Child: func() *ui.Screen {
 						return executionScreen(c, pipeline, e)

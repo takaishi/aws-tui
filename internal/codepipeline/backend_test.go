@@ -1,6 +1,7 @@
 package codepipeline
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -65,33 +66,77 @@ func TestCurrentStageItems(t *testing.T) {
 	}
 }
 
-func TestPipelineMeta(t *testing.T) {
+func TestPipelineStatusSummary(t *testing.T) {
 	started := testNow.Add(-8 * 24 * time.Hour)
-	execs := []types.PipelineExecutionSummary{
-		{
-			Status:    types.PipelineExecutionStatusSucceeded,
-			StartTime: &started,
-			SourceRevisions: []types.SourceRevision{{
-				ActionName:      aws.String("Source"),
-				RevisionId:      aws.String("a1b2c3d4e5f60718"),
-				RevisionSummary: aws.String(`{"ProviderType":"GitHub","CommitMessage":"Fix login redirect (#128)\n\nbody"}`),
-			}},
-		},
-		{Status: types.PipelineExecutionStatusSuperseded},
-		{Status: types.PipelineExecutionStatusFailed},
+	succeeded := types.PipelineExecutionSummary{
+		PipelineExecutionId: aws.String("e1"),
+		Status:              types.PipelineExecutionStatusSucceeded,
+		StartTime:           &started,
+		SourceRevisions: []types.SourceRevision{{
+			ActionName:      aws.String("Source"),
+			RevisionId:      aws.String("a1b2c3d4e5f60718"),
+			RevisionSummary: aws.String(`{"ProviderType":"GitHub","CommitMessage":"Fix login redirect (#128)\n\nbody"}`),
+		}},
 	}
-	want := "Succeeded · 8 days ago · Source a1b2c3d4: Fix login redirect (#128)"
-	if got := pipelineMeta(execs, testNow); got != want {
-		t.Errorf("pipelineMeta =\n  %q\nwant\n  %q", got, want)
+	icon, cells := (&pipelineStatus{latest: &succeeded}).summary(testNow)
+	if want := []string{"Succeeded", "8 days ago", "Source a1b2c3d4: Fix login redirect (#128)"}; !reflect.DeepEqual(cells, want) {
+		t.Errorf("succeeded cells = %q, want %q", cells, want)
 	}
-	if got := pipelineMeta(nil, testNow); got != "no executions" {
-		t.Errorf("pipelineMeta(nil) = %q", got)
+	if !strings.Contains(icon, "✓") {
+		t.Errorf("succeeded icon = %q", icon)
 	}
-	if icon := latestIcon(execs); !strings.Contains(icon, "✓") || strings.ContainsAny(icon, "⊝✗") {
-		t.Errorf("latestIcon = %q, want only the latest (✓)", icon)
+	if needsStage(types.PipelineExecutionStatusSucceeded) || !needsStage(types.PipelineExecutionStatusInProgress) {
+		t.Error("only unfinished/failed executions need the stage")
 	}
-	if icon := latestIcon(nil); !strings.Contains(icon, "·") {
-		t.Errorf("latestIcon(nil) = %q, want ·", icon)
+
+	// Stages: Source done for e2, Plan waiting on approval for e2 (its
+	// plan action done), Apply still showing an older execution.
+	stage := func(name, exec string, status types.StageExecutionStatus, actions ...types.ActionState) types.StageState {
+		return types.StageState{
+			StageName:       aws.String(name),
+			LatestExecution: &types.StageExecution{PipelineExecutionId: aws.String(exec), Status: status},
+			ActionStates:    actions,
+		}
+	}
+	action := func(name string, status types.ActionExecutionStatus, token string) types.ActionState {
+		e := &types.ActionExecution{Status: status}
+		if token != "" {
+			e.Token = aws.String(token)
+		}
+		return types.ActionState{ActionName: aws.String(name), LatestExecution: e}
+	}
+	plan := action("terraform-plan", types.ActionExecutionStatusSucceeded, "")
+	stages := []types.StageState{
+		stage("Source", "e2", types.StageExecutionStatusSucceeded),
+		stage("Plan", "e2", types.StageExecutionStatusInProgress, plan, action("Approve", types.ActionExecutionStatusInProgress, "t")),
+		stage("Apply", "e1", types.StageExecutionStatusFailed, action("terraform-apply", types.ActionExecutionStatusFailed, "")),
+	}
+	running := types.PipelineExecutionSummary{PipelineExecutionId: aws.String("e2"), Status: types.PipelineExecutionStatusInProgress}
+	status := func(p *pipelineStatus) string {
+		_, cells := p.summary(testNow)
+		return cells[0]
+	}
+	icon, _ = (&pipelineStatus{latest: &running, stages: stages}).summary(testNow)
+	if got := status(&pipelineStatus{latest: &running, stages: stages}); got != "Waiting for approval at Plan › Approve" || !strings.Contains(icon, "⏳") {
+		t.Errorf("approval summary = %q %q", icon, got)
+	}
+
+	// A running action: "<status> at <stage> › <action>". An action left
+	// Failed by an older run isn't reported in a running stage.
+	stages[1] = stage("Plan", "e2", types.StageExecutionStatusInProgress,
+		action("terraform-plan", types.ActionExecutionStatusInProgress, ""),
+		action("Approve", types.ActionExecutionStatusFailed, ""))
+	if got := status(&pipelineStatus{latest: &running, stages: stages}); got != "InProgress at Plan › terraform-plan" {
+		t.Errorf("running status = %q", got)
+	}
+	// An older execution's failed stage is not mistaken for the current one.
+	failed := types.PipelineExecutionSummary{PipelineExecutionId: aws.String("e1"), Status: types.PipelineExecutionStatusFailed}
+	if got := status(&pipelineStatus{latest: &failed, stages: stages}); got != "Failed at Apply › terraform-apply" {
+		t.Errorf("failed status = %q", got)
+	}
+
+	if got := status(&pipelineStatus{}); got != "no executions" {
+		t.Errorf("no executions status = %q", got)
 	}
 	if got := revisionMessage("plain message\nmore"); got != "plain message" {
 		t.Errorf("revisionMessage plain = %q", got)

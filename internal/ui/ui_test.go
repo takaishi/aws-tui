@@ -9,6 +9,8 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestColumnsNavigation(t *testing.T) {
@@ -477,5 +479,29 @@ func TestNoPreviewAndActionHint(t *testing.T) {
 	m = mm.(model)
 	if !strings.Contains(m.View(), "enter, then a: approve / x: reject") {
 		t.Error("list help should explain how to run the selected item's actions")
+	}
+}
+
+func TestTableAlignment(t *testing.T) {
+	items := []Item{
+		{Name: "short", Prefix: "✓ ", Cells: []string{"Succeeded", "8 days ago", "Source abc"}},
+		{Name: "a-much-longer-name", Prefix: "⏳ ", Cells: []string{"Waiting for approval at Plan", "1 minute ago", "Source def"}},
+	}
+	root := &Screen{Title: "root", Noun: "items", List: func(ctx context.Context) ([]Item, error) { return items, nil }}
+	m := newModel(context.Background(), root)
+	m.width = 200
+	m.height = 10
+	mm, _ := m.Update(itemsLoadedMsg{seq: m.seq, items: items})
+	m = mm.(model)
+	f := &m.stack[0]
+	col := func(line, s string) int {
+		plain := ansi.Strip(line)
+		return lipgloss.Width(plain[:strings.Index(plain, s)])
+	}
+	l0, l1 := m.renderLine(f, 0, true), m.renderLine(f, 1, true)
+	for _, pair := range [][2]string{{"short", "a-much-longer-name"}, {"Succeeded", "Waiting"}, {"8 days", "1 minute"}, {"Source abc", "Source def"}} {
+		if c0, c1 := col(l0, pair[0]), col(l1, pair[1]); c0 != c1 {
+			t.Errorf("%q at column %d but %q at %d:\n%s\n%s", pair[0], c0, pair[1], c1, ansi.Strip(l0), ansi.Strip(l1))
+		}
 	}
 }

@@ -362,11 +362,16 @@ With `--pipeline`, the TUI starts directly at that pipeline's stages.
 
 Views refresh automatically in the background, keeping the cursor and filter: the pipeline view and running executions every `--refresh` (default `10s`), and the pipeline list and execution history every three times that (the pipeline list makes one API call per pipeline). Panes that auto-refresh show `⟳` in their title. `--refresh 0` turns it off.
 
-The UI is a column layout. Each pipeline row starts with its latest execution's status as a colored icon (`✓` succeeded, `✗` failed, `⋯` in progress, `⊝` superseded/cancelled, `■` stopped, `·` never run), followed by the latest status, when it started, and the latest source revision with its commit message:
+The UI is a column layout. The pipeline list is a table: the latest execution's status as a colored icon (`✓` succeeded, `✗` failed, `⋯` in progress, `⊝` superseded/cancelled, `■` stopped, `·` never run, `⏳` waiting for approval), the pipeline name, the status, when it started, and the latest source revision with its commit message:
 
 ```
-> ✓ api-production (Succeeded · 8 days ago · Source a1b2c3d4: Fix login redirect (#128))
+> ✓  api-production     Succeeded                               8 days ago      Source a1b2c3d4: Fix login redirect (#128)
+  ⏳ web-production     Waiting for approval at Plan › Approve  11 minutes ago  Source 5e6f7a8b: Add health check endpoint (#131)
+  ⋯  worker-production  InProgress at Apply › terraform-apply   11 minutes ago  Source 5e6f7a8b: Add health check endpoint (#131)
+  ✗  batch-production   Failed at Apply › terraform-apply       7 days ago      Source 9c0d1e2f: Update dependencies (#129)
 ```
+
+For an execution that is in progress, failed, or stopped, the status also names the stage and action it is at. (This costs one extra API call per such pipeline; succeeded pipelines need none.)
 
 Opening a pipeline (`enter`/`→`; moving the cursor over the list doesn't open it) shows it the way the console does: the latest execution, then every stage with its actions as a top-to-bottom flow. A stage still showing an older run is marked `previous execution <id>`, and one with an approval waiting for a response is marked `⏳ approval pending`.
 
