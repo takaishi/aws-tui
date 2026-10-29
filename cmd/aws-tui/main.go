@@ -6,10 +6,13 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"time"
 
 	"github.com/alecthomas/kong"
 
 	"github.com/takaishi/aws-tui/internal/cloudwatchlogs"
+	"github.com/takaishi/aws-tui/internal/codebuild"
+	"github.com/takaishi/aws-tui/internal/codepipeline"
 	"github.com/takaishi/aws-tui/internal/ec2"
 	"github.com/takaishi/aws-tui/internal/ecs"
 	"github.com/takaishi/aws-tui/internal/parameterstore"
@@ -29,6 +32,8 @@ var commandChoices = []ui.Choice{
 	{Name: "ec2", Desc: "Browse Amazon EC2 instances"},
 	{Name: "route53", Desc: "Browse Amazon Route 53 hosted zones and records"},
 	{Name: "cloudwatch-logs", Desc: "Browse Amazon CloudWatch Logs groups and streams"},
+	{Name: "codepipeline", Desc: "Browse AWS CodePipeline pipelines and respond to manual approvals"},
+	{Name: "codebuild", Desc: "Browse AWS CodeBuild projects, builds, and logs"},
 }
 
 var Version = "dev"
@@ -97,6 +102,25 @@ func (c *cloudwatchLogsCmd) Run(ctx context.Context) error {
 	return cloudwatchlogs.New(&cloudwatchlogs.CLI{Profile: c.Profile, Region: c.Region}).Run(ctx)
 }
 
+type codePipelineCmd struct {
+	awsFlags
+	Pipeline string        `name:"pipeline" help:"start from the stages of this pipeline"`
+	Refresh  time.Duration `name:"refresh" default:"10s" help:"auto-refresh interval of pipeline/execution views (pipeline and history lists refresh at 3x); 0 disables"`
+}
+
+func (c *codePipelineCmd) Run(ctx context.Context) error {
+	return codepipeline.New(&codepipeline.CLI{Profile: c.Profile, Region: c.Region, Pipeline: c.Pipeline, Refresh: c.Refresh}).Run(ctx)
+}
+
+type codeBuildCmd struct {
+	awsFlags
+	Project string `name:"project" help:"start from the builds of this project"`
+}
+
+func (c *codeBuildCmd) Run(ctx context.Context) error {
+	return codebuild.New(&codebuild.CLI{Profile: c.Profile, Region: c.Region, Project: c.Project}).Run(ctx)
+}
+
 type VersionFlag string
 
 func (v VersionFlag) Decode(ctx *kong.DecodeContext) error { return nil }
@@ -115,6 +139,8 @@ type CLI struct {
 	EC2            ec2Cmd            `cmd:"" name:"ec2" help:"Browse Amazon EC2 instances"`
 	Route53        route53Cmd        `cmd:"" name:"route53" help:"Browse Amazon Route 53 hosted zones and records"`
 	CloudWatchLogs cloudwatchLogsCmd `cmd:"" name:"cloudwatch-logs" help:"Browse Amazon CloudWatch Logs groups and streams"`
+	CodePipeline   codePipelineCmd   `cmd:"" name:"codepipeline" help:"Browse AWS CodePipeline pipelines and respond to manual approvals"`
+	CodeBuild      codeBuildCmd      `cmd:"" name:"codebuild" help:"Browse AWS CodeBuild projects, builds, and logs"`
 	Version        VersionFlag       `name:"version" help:"show version"`
 }
 

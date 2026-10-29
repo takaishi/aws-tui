@@ -11,6 +11,8 @@ A collection of TUI tools for AWS services. Each tool is distributed as its own 
 | [aws-ec2-tui](#aws-ec2-tui) | Browse Amazon EC2 instances |
 | [aws-route53-tui](#aws-route53-tui) | Browse Amazon Route 53 hosted zones and records |
 | [aws-cloudwatch-logs-tui](#aws-cloudwatch-logs-tui) | Browse Amazon CloudWatch Logs groups and streams |
+| [aws-codepipeline-tui](#aws-codepipeline-tui) | Browse AWS CodePipeline pipelines and respond to manual approvals |
+| [aws-codebuild-tui](#aws-codebuild-tui) | Browse AWS CodeBuild projects, builds, and logs |
 
 ## aws-tui
 
@@ -47,6 +49,8 @@ aws-tui <command> [--profile <profile>] [--region <region>]
 | `aws-tui ec2` | `aws-ec2-tui` |
 | `aws-tui route53` | `aws-route53-tui` |
 | `aws-tui cloudwatch-logs` | `aws-cloudwatch-logs-tui` |
+| `aws-tui codepipeline [--pipeline <pipeline>] [--refresh <interval>]` | `aws-codepipeline-tui` |
+| `aws-tui codebuild [--project <project>]` | `aws-codebuild-tui` |
 
 Run `aws-tui <command> --help` for a command's flags.
 
@@ -327,6 +331,108 @@ The UI is a two-pane column layout: log groups on the left, that group's log str
 - `logs:DescribeLogGroups`
 - `logs:DescribeLogStreams`
 - `logs:GetLogEvents`
+
+## aws-codepipeline-tui
+
+A TUI for AWS CodePipeline: drill down from pipelines to stages to actions, check the latest status of each stage and action, browse execution history with source revisions, and approve or reject manual approval actions.
+
+### Install
+
+Homebrew:
+
+```bash
+brew install --cask takaishi/tap/aws-codepipeline-tui
+```
+
+Go:
+
+```bash
+go install github.com/takaishi/aws-tui/cmd/aws-codepipeline-tui@latest
+```
+
+Prebuilt binaries are also available on the [releases page](https://github.com/takaishi/aws-tui/releases).
+
+### Usage
+
+```bash
+aws-codepipeline-tui [--profile <profile>] [--region <region>] [--pipeline <pipeline>] [--refresh <interval>]
+```
+
+With `--pipeline`, the TUI starts directly at that pipeline's stages.
+
+Views refresh automatically in the background, keeping the cursor and filter: the pipeline view and running executions every `--refresh` (default `10s`), and the pipeline list and execution history every three times that (the pipeline list makes one API call per pipeline). Panes that auto-refresh show `⟳` in their title. `--refresh 0` turns it off.
+
+The UI is a column layout. Each pipeline row starts with its latest execution's status as a colored icon (`✓` succeeded, `✗` failed, `⋯` in progress, `⊝` superseded/cancelled, `■` stopped, `·` never run), followed by the latest status, when it started, and the latest source revision with its commit message:
+
+```
+> ✓ api-production (Succeeded · 8 days ago · Source a1b2c3d4: Fix login redirect (#128))
+```
+
+Opening a pipeline (`enter`/`→`; moving the cursor over the list doesn't open it) shows it the way the console does: the latest execution, then every stage with its actions as a top-to-bottom flow. A stage still showing an older run is marked `previous execution <id>`, and one with an approval waiting for a response is marked `⏳ approval pending`.
+
+```
+  ⋯ Latest execution (InProgress · 11 minutes ago · Source 5e6f7a8b: Add health check endpoint (#131))
+  ☰ Execution history
+  ✓ Source (Succeeded)
+    └ ✓ Source (Succeeded · 11 minutes ago · 5e6f7a8b · Add health check endpoint (#131))
+  ⋯ Plan (InProgress · ⏳ approval pending)
+    ├ ✓ terraform-plan (Succeeded · 11 minutes ago)
+    └ ⏳ Approval (waiting for approval · 11 minutes ago)
+  · Apply (not run)
+    └ · terraform-apply (not run)
+```
+
+`Execution history` lists past executions (it opens on `enter`/`→` only, not as an automatic preview); opening one shows the same flow for that execution (each action's result, duration, summary, output variables, and configuration).
+
+To respond to a manual approval, open the waiting approval action with `enter`, then press `a` to approve or `x` to reject. While such an action is selected, the help line at the bottom shows these keys highlighted. A comment prompt appears in the status line; type an optional comment and press `enter` to submit, or `esc` to cancel. After the response is sent, the action list is reloaded.
+
+Key bindings: type to fuzzy-filter the focused pane, `↑`/`↓` to move, `←`/`→` (or `tab`/`shift+tab`) to switch panes, `enter` to open, `ctrl+r` to reload the focused pane, `esc` to focus the previous pane (quit at the leftmost). `ctrl+y` copies an action's external execution URL or an execution ID.
+
+### Required IAM permissions
+
+- `codepipeline:ListPipelines`
+- `codepipeline:GetPipelineState`
+- `codepipeline:ListPipelineExecutions` / `codepipeline:GetPipelineExecution`
+- `codepipeline:ListActionExecutions`
+- `codepipeline:PutApprovalResult` (only for approving/rejecting)
+
+## aws-codebuild-tui
+
+A read-only TUI for browsing AWS CodeBuild: drill down from projects to their recent builds, check build phases and status, and read the tail of a build's logs.
+
+### Install
+
+Homebrew:
+
+```bash
+brew install --cask takaishi/tap/aws-codebuild-tui
+```
+
+Go:
+
+```bash
+go install github.com/takaishi/aws-tui/cmd/aws-codebuild-tui@latest
+```
+
+Prebuilt binaries are also available on the [releases page](https://github.com/takaishi/aws-tui/releases).
+
+### Usage
+
+```bash
+aws-codebuild-tui [--profile <profile>] [--region <region>] [--project <project>]
+```
+
+With `--project`, the TUI starts directly at that project's builds.
+
+The UI is a three-pane column layout: projects → builds (newest first, up to 100) → the selected build's `Detail & phases`, `Logs` (last 1000 lines from CloudWatch Logs), and `Environment variables`. `ctrl+r` on the build pane refreshes a running build.
+
+Key bindings: type to fuzzy-filter the focused pane, `↑`/`↓` to move, `←`/`→` (or `tab`/`shift+tab`) to switch panes, `enter` to open, `ctrl+r` to reload the focused pane, `esc` to focus the previous pane (quit at the leftmost). `ctrl+y` copies a project ARN or build ID.
+
+### Required IAM permissions
+
+- `codebuild:ListProjects` / `codebuild:BatchGetProjects`
+- `codebuild:ListBuildsForProject` / `codebuild:BatchGetBuilds`
+- `logs:GetLogEvents` (for build logs)
 
 ## License
 

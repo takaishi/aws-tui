@@ -2,9 +2,11 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -235,5 +237,245 @@ func TestParseJSONObject(t *testing.T) {
 				t.Errorf("parseJSONObject(%q) = %#v, want %#v", tt.input, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestDetailAction(t *testing.T) {
+	var gotInput string
+	items := []Item{{
+		Name: "approval",
+		Actions: []Action{{
+			Key:    "a",
+			Label:  "approve",
+			Prompt: "comment",
+			Run: func(ctx context.Context, input string) (string, error) {
+				gotInput = input
+				return "Approved approval", nil
+			},
+		}},
+	}}
+	root := &Screen{
+		Title: "root",
+		Noun:  "items",
+		List:  func(ctx context.Context) ([]Item, error) { return items, nil },
+	}
+
+	m := newModel(context.Background(), root)
+	m.columns = true
+	m.width = 80
+	m.height = 24
+	step := func(msg tea.Msg) tea.Cmd {
+		t.Helper()
+		mm, cmd := m.Update(msg)
+		m = mm.(model)
+		return cmd
+	}
+
+	step(itemsLoadedMsg{seq: m.seq, items: items})
+	step(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.state != stateDetail {
+		t.Fatalf("state=%v, want stateDetail", m.state)
+	}
+	if !strings.Contains(m.View(), "a: approve") {
+		t.Error("detail help should list the action key")
+	}
+
+	// esc cancels the prompt and stays in the detail view.
+	step(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	if m.pendingAction == nil {
+		t.Fatal("pressing the action key should open its prompt")
+	}
+	step(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.pendingAction != nil || m.state != stateDetail {
+		t.Fatalf("after esc: pending=%v state=%v, want nil/stateDetail", m.pendingAction, m.state)
+	}
+
+	step(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	step(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("lgtm")})
+	if !strings.Contains(m.View(), "Approve approval?") {
+		t.Error("status line should show the confirmation prompt")
+	}
+	cmd := step(tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.actionRunning || cmd == nil {
+		t.Fatal("enter should start the action")
+	}
+	// Run the batched commands to find the action's result.
+	var done tea.Msg
+	for _, c := range cmd().(tea.BatchMsg) {
+		if msg, ok := c().(actionDoneMsg); ok {
+			done = msg
+		}
+	}
+	if done == nil {
+		t.Fatal("action did not report completion")
+	}
+	if gotInput != "lgtm" {
+		t.Errorf("action input = %q, want %q", gotInput, "lgtm")
+	}
+
+	// Completion returns to the list and reloads it, keeping the result.
+	step(done)
+	if m.state != stateList || !m.loading {
+		t.Fatalf("after done: state=%v loading=%v, want stateList/true", m.state, m.loading)
+	}
+	step(itemsLoadedMsg{seq: m.seq, items: items})
+	if m.status != "Approved approval" {
+		t.Errorf("status = %q, want the action's result", m.status)
+	}
+}
+
+func TestBackgroundRefresh(t *testing.T) {
+	child := &Screen{Title: "child", Noun: "leaves", List: func(ctx context.Context) ([]Item, error) { return nil, nil }}
+	childFn := func() *Screen { return child }
+	items := []Item{{Name: "a", Child: childFn}, {Name: "b", Child: childFn}, {Name: "c", Child: childFn}}
+	refreshed := []Item{{Name: "new"}, {Name: "a", Child: childFn}, {Name: "b", Child: childFn}, {Name: "c", Child: childFn}}
+	root := &Screen{
+		Title:   "root",
+		Noun:    "items",
+		Refresh: time.Second,
+		List:    func(ctx context.Context) ([]Item, error) { return refreshed, nil },
+	}
+
+	m := newModel(context.Background(), root)
+	m.columns = true
+	m.width = 80
+	m.height = 24
+	step := func(msg tea.Msg) tea.Cmd {
+		t.Helper()
+		mm, cmd := m.Update(msg)
+		m = mm.(model)
+		return cmd
+	}
+
+	step(itemsLoadedMsg{seq: m.seq, items: items})
+	gen := m.stack[0].refreshGen
+	if gen == 0 {
+		t.Fatal("loading a screen with Refresh should start a refresh chain")
+	}
+	step(tea.KeyMsg{Type: tea.KeyDown}) // cursor on "b"
+	step(tea.KeyMsg{Type: tea.KeyRight})
+	step(itemsLoadedMsg{seq: m.seq, items: nil})
+	if len(m.stack) != 2 {
+		t.Fatalf("stack=%d, want 2", len(m.stack))
+	}
+
+	// The tick runs the screen's List; the result keeps the cursor on "b"
+	// even though a new item was inserted above it, and keeps the child.
+	cmd := step(refreshTickMsg{screen: root, gen: gen})
+	if cmd == nil {
+		t.Fatal("tick should start a refresh")
+	}
+	step(cmd())
+	if it, _ := frameSelected(&m.stack[0]); it.Name != "b" {
+		t.Errorf("selected after refresh = %q, want b", it.Name)
+	}
+	if len(m.stack) != 2 || m.focus != 1 {
+		t.Errorf("after refresh: stack=%d focus=%d, want child pane kept", len(m.stack), m.focus)
+	}
+	if m.stack[0].refreshGen == gen {
+		t.Error("refresh should schedule the next tick in a new chain")
+	}
+
+	// A tick from a superseded chain is ignored.
+	if cmd := step(refreshTickMsg{screen: root, gen: gen}); cmd != nil {
+		t.Error("stale tick should be dropped")
+	}
+
+	// When the selected item disappears, the child pane showing it is dropped.
+	root.List = func(ctx context.Context) ([]Item, error) { return []Item{{Name: "x"}}, nil }
+	cmd = step(refreshTickMsg{screen: root, gen: m.stack[0].refreshGen})
+	step(cmd())
+	if len(m.stack) != 1 || m.focus != 0 {
+		t.Errorf("after selection vanished: stack=%d focus=%d, want 1/0", len(m.stack), m.focus)
+	}
+
+	if !strings.Contains(m.View(), "root ⟳") {
+		t.Error("auto-refreshing pane title should show ⟳")
+	}
+}
+
+func TestPaneWidths(t *testing.T) {
+	for _, tc := range []struct {
+		total, k int
+		want     []int
+	}{
+		{80, 1, []int{80}},
+		{91, 2, []int{30, 60}},
+		{82, 3, []int{20, 20, 40}},
+		{103, 4, []int{20, 20, 20, 40}},
+	} {
+		if got := paneWidths(tc.total, tc.k); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("paneWidths(%d, %d) = %v, want %v", tc.total, tc.k, got, tc.want)
+		}
+	}
+}
+
+func TestColumnsShowFourPanes(t *testing.T) {
+	var screen func(depth int) *Screen
+	screen = func(depth int) *Screen {
+		title := fmt.Sprintf("level%d", depth)
+		return &Screen{
+			Title: title,
+			Noun:  "items",
+			List: func(ctx context.Context) ([]Item, error) {
+				return []Item{{Name: title + "-item", Child: func() *Screen { return screen(depth + 1) }}}, nil
+			},
+		}
+	}
+	m := newModel(context.Background(), screen(0))
+	m.columns = true
+	m.width = 160
+	m.height = 24
+	step := func(msg tea.Msg) {
+		t.Helper()
+		mm, _ := m.Update(msg)
+		m = mm.(model)
+	}
+	load := func() {
+		items, _ := m.deepest().screen.List(context.Background())
+		step(itemsLoadedMsg{seq: m.seq, items: items})
+	}
+	load()
+	for i := 0; i < 4; i++ {
+		step(tea.KeyMsg{Type: tea.KeyRight})
+		load()
+	}
+	// Five levels deep: the window shows the last four.
+	view := m.View()
+	if strings.Contains(view, "level0") {
+		t.Error("level0 should scroll out of a four-pane window")
+	}
+	for _, want := range []string{"level1", "level2", "level3", "level4"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("four-pane view missing %q", want)
+		}
+	}
+}
+
+func TestNoPreviewAndActionHint(t *testing.T) {
+	child := &Screen{Title: "child", Noun: "x", List: func(ctx context.Context) ([]Item, error) { return nil, nil }}
+	items := []Item{
+		{Name: "history", NoPreview: true, Child: func() *Screen { return child }},
+		{Name: "approval", Actions: []Action{{Key: "a", Label: "approve"}, {Key: "x", Label: "reject"}}},
+	}
+	root := &Screen{Title: "root", Noun: "items", List: func(ctx context.Context) ([]Item, error) { return items, nil }}
+	m := newModel(context.Background(), root)
+	m.columns = true
+	m.width = 120
+	m.height = 24
+	mm, cmd := m.Update(itemsLoadedMsg{seq: m.seq, items: items})
+	m = mm.(model)
+	if cmd != nil {
+		if _, ok := cmd().(previewMsg); ok {
+			t.Error("a NoPreview item should not arm a preview")
+		}
+	}
+	if strings.Contains(m.View(), "a: approve") {
+		t.Error("action hint shown for an item without actions")
+	}
+	mm, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m = mm.(model)
+	if !strings.Contains(m.View(), "enter, then a: approve / x: reject") {
+		t.Error("list help should explain how to run the selected item's actions")
 	}
 }
