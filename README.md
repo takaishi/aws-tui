@@ -14,6 +14,8 @@ A collection of TUI tools for AWS services. Each tool is distributed as its own 
 | [aws-codepipeline-tui](#aws-codepipeline-tui) | Browse AWS CodePipeline pipelines and respond to manual approvals |
 | [aws-codebuild-tui](#aws-codebuild-tui) | Browse AWS CodeBuild projects, builds, and logs |
 
+In every tool, typing filters the list fzf-style: the text fuzzy-matches names, best match first. Start it with `'` to match a substring exactly instead (case-insensitive), e.g. `'-tf` lists only names that contain `-tf`.
+
 ## aws-tui
 
 A wrapper command that dispatches to each of the tools above as a subcommand, so a single binary can be installed instead of one per service.
@@ -360,7 +362,7 @@ aws-codepipeline-tui [--profile <profile>[,<profile>...]] [--region <region>] [-
 
 With `--pipeline`, the TUI starts directly at that pipeline's stages.
 
-With `--query` (`-q`), the pipeline list starts with its filter pre-filled, so only the pipelines that fuzzy-match it are shown (`aws-codepipeline-tui -q production`). The filter can be edited or cleared as usual. It cannot be combined with `--pipeline`.
+With `--query` (`-q`), the pipeline list starts with its filter pre-filled, so only the pipelines that fuzzy-match it are shown (`aws-codepipeline-tui -q production`; `aws-codepipeline-tui -q "'-tf"` for an exact substring). The filter can be edited or cleared as usual. It cannot be combined with `--pipeline`.
 
 To see the pipelines of several AWS accounts at once, give several profiles, comma-separated or by repeating the flag (`AWS_PROFILE=dev,prod` works too):
 
