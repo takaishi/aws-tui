@@ -8,7 +8,6 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/sahilm/fuzzy"
 )
 
 // Choice is one selectable entry in Select.
@@ -52,17 +51,7 @@ type selectModel struct {
 }
 
 func (m *selectModel) applyFilter() {
-	query := strings.TrimSpace(m.input.Value())
-	m.filtered = m.filtered[:0]
-	if query == "" {
-		for i := range m.choices {
-			m.filtered = append(m.filtered, listItem{itemIndex: i})
-		}
-	} else {
-		for _, match := range fuzzy.Find(query, m.names) {
-			m.filtered = append(m.filtered, listItem{itemIndex: match.Index, matchedRunes: match.MatchedIndexes})
-		}
-	}
+	m.filtered = matchNames(m.input.Value(), m.names)
 	if m.cursor >= len(m.filtered) {
 		m.cursor = len(m.filtered) - 1
 	}

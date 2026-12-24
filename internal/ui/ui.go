@@ -15,7 +15,6 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/sahilm/fuzzy"
 )
 
 // Field is one metadata row shown in the detail view.
@@ -288,20 +287,7 @@ func scheduleRefresh(f *frame) tea.Cmd {
 }
 
 func (f *frame) applyFilter(height int) {
-	query := strings.TrimSpace(f.input.Value())
-	f.filtered = f.filtered[:0]
-	if query == "" {
-		for i := range f.items {
-			f.filtered = append(f.filtered, listItem{itemIndex: i})
-		}
-	} else {
-		for _, match := range fuzzy.Find(query, f.names) {
-			f.filtered = append(f.filtered, listItem{
-				itemIndex:    match.Index,
-				matchedRunes: match.MatchedIndexes,
-			})
-		}
-	}
+	f.filtered = matchNames(f.input.Value(), f.names)
 	if f.cursor >= len(f.filtered) {
 		f.cursor = len(f.filtered) - 1
 	}
