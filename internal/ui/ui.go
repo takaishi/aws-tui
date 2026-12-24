@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -87,6 +88,26 @@ type Screen struct {
 	Refresh time.Duration
 }
 
+// PartialError is returned by Screen.List, together with the items it
+// could still load, when part of the list failed (e.g. one of several
+// accounts). The items are shown as usual and Err is shown as a warning
+// in the status line while the screen's pane is focused.
+type PartialError struct {
+	Err error
+}
+
+func (e *PartialError) Error() string { return e.Err.Error() }
+func (e *PartialError) Unwrap() error { return e.Err }
+
+// splitPartial separates a PartialError's warning from a real error.
+func splitPartial(err error) (warn, fatal error) {
+	var pe *PartialError
+	if errors.As(err, &pe) {
+		return pe.Err, nil
+	}
+	return nil, err
+}
+
 // Option configures the TUI.
 type Option func(*model)
 
@@ -147,6 +168,7 @@ var (
 type itemsLoadedMsg struct {
 	seq   int
 	items []Item
+	warn  error
 }
 
 type valueMsg struct {
@@ -200,6 +222,8 @@ type frame struct {
 	offset   int
 	// refreshGen identifies the frame's current background refresh chain.
 	refreshGen int
+	// warn is the PartialError of the last load, shown while focused.
+	warn error
 	// table is set when any item has Cells; the widths below are the
 	// widest prefix, name and cell per column, for aligning rows.
 	table   bool
@@ -383,10 +407,11 @@ func (m *model) deepest() *frame {
 func listCmd(ctx context.Context, s *Screen, seq int) tea.Cmd {
 	return func() tea.Msg {
 		items, err := s.List(ctx)
+		warn, err := splitPartial(err)
 		if err != nil {
 			return errMsg{err}
 		}
-		return itemsLoadedMsg{seq: seq, items: items}
+		return itemsLoadedMsg{seq: seq, items: items, warn: warn}
 	}
 }
 
@@ -694,9 +719,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.loading = false
 		f := m.deepest()
 		f.setItems(msg.items)
+		f.warn = msg.warn
 		m.err = nil
 		f.applyFilter(m.listHeight())
 		m.status = fmt.Sprintf("Loaded %d %s", len(f.items), f.screen.Noun)
+		if f.warn != nil {
+			m.status = "" // let the warning show
+		}
 		if m.flash != "" {
 			m.status = m.flash
 			m.flash = ""
@@ -721,10 +750,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		f := &m.stack[i]
-		if msg.err != nil {
-			m.err = fmt.Errorf("auto-refresh: %w", msg.err)
+		warn, err := splitPartial(msg.err)
+		if err != nil {
+			m.err = fmt.Errorf("auto-refresh: %w", err)
 			return m, scheduleRefresh(f)
 		}
+		f.warn = warn
 		if f.replaceItems(msg.items, m.listHeight()) {
 			m.dropBelow(i)
 		}
@@ -1307,6 +1338,9 @@ func (m model) statusLine() string {
 	}
 	if m.status != "" {
 		return truncate(statusStyle.Render(m.status), m.width)
+	}
+	if m.state == stateList && m.stack[m.focus].warn != nil {
+		return truncate(warnStyle.Render("⚠ "+m.stack[m.focus].warn.Error()), m.width)
 	}
 	if m.state == stateList {
 		f := m.stack[m.focus]

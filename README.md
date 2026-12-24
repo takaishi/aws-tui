@@ -371,7 +371,7 @@ aws-codepipeline-tui --profile dev,prod
 aws-codepipeline-tui --profile dev --profile prod
 ```
 
-Their pipelines are listed together in one table, each named `<profile>/<pipeline>`, so typing a profile name filters to that account. Each profile uses its own region from `~/.aws/config` unless `--region` is given, which then applies to all of them. If an account's pipelines cannot be listed (for example, its SSO session has expired), that account shows a single `✗` row with the error while the others are listed as usual. With several profiles, `--pipeline` takes `<profile>/<pipeline>`.
+Their pipelines are listed together in one table, each named `<profile>/<pipeline>`, so typing a profile name filters to that account. Each profile uses its own region from `~/.aws/config` unless `--region` is given, which then applies to all of them. If an account's pipelines cannot be listed (for example, you are not logged in to its SSO session), that account is left out and the others are listed as usual; the status line at the bottom names the skipped profiles (`⚠ skipped prod (not logged in)`). Once you log in, the next refresh (or `ctrl+r`) brings its pipelines back. With several profiles, `--pipeline` takes `<profile>/<pipeline>`.
 
 Views refresh automatically in the background, keeping the cursor and filter: the pipeline view and running executions every `--refresh` (default `10s`), and the pipeline list and execution history every three times that (the pipeline list makes one API call per pipeline). Panes that auto-refresh show `⟳` in their title. `--refresh 0` turns it off.
 
