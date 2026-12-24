@@ -29,8 +29,16 @@ type Field struct {
 // via Value.
 type Item struct {
 	Name string
+	// Prefix is drawn before the name in list views, as-is (it may carry
+	// its own styling, e.g. colored status icons or tree lines). It is not
+	// part of fuzzy matching.
+	Prefix string
 	// Meta is shown dimmed in parentheses after the name in the list view.
-	Meta   string
+	Meta string
+	// Cells, when set, are shown after the name as table columns instead
+	// of Meta: if any item of a screen has Cells, prefixes, names and each
+	// column are padded to the widest in that screen so rows line up.
+	Cells  []string
 	Fields []Field
 	// Sensitive values are masked in the detail view until revealed.
 	Sensitive bool
@@ -41,7 +49,28 @@ type Item struct {
 	// ValueLabel overrides the "Value" heading in the detail view.
 	ValueLabel string
 	Child      func() *Screen
-	Value      func(ctx context.Context) (string, error)
+	// NoPreview keeps the columns layout from opening Child automatically
+	// when the item is selected; it opens only on enter/→.
+	NoPreview bool
+	Value     func(ctx context.Context) (string, error)
+	// Actions are operations offered in the item's detail view.
+	Actions []Action
+}
+
+// Action is an operation on an Item, triggered by a single key in the
+// item's detail view. It always asks for confirmation before running; on
+// success the list the item came from is reloaded.
+type Action struct {
+	// Key is the detail-view key that triggers the action, e.g. "a". It
+	// must not collide with the built-in detail keys (y, c, s, t, q).
+	Key string
+	// Label names the action in help and prompts, e.g. "approve".
+	Label string
+	// Prompt, when set, asks for a line of free text (e.g. a comment)
+	// that is passed to Run. Otherwise the user just confirms with enter.
+	Prompt string
+	// Run performs the action and returns a status message.
+	Run func(ctx context.Context, input string) (string, error)
 }
 
 // Screen is one level of the navigation stack.
@@ -53,13 +82,21 @@ type Screen struct {
 	// Noun is the plural noun used in status lines, e.g. "parameters".
 	Noun string
 	List func(ctx context.Context) ([]Item, error)
+	// Refresh, when positive, reloads the list in the background at this
+	// interval while the screen is on the stack. The cursor stays on the
+	// same item and the filter is kept.
+	Refresh time.Duration
 }
 
 // Option configures the TUI.
 type Option func(*model)
 
+// maxPanes is how many panes the columns layout shows side by side,
+// including the detail pane when a detail is open.
+const maxPanes = 4
+
 // WithColumns renders the navigation stack as side-by-side panes (up to
-// three, Miller-column style) instead of one screen at a time. ←/→ (or
+// maxPanes, Miller-column style) instead of one screen at a time. ←/→ (or
 // tab/shift+tab) move focus between panes.
 func WithColumns() Option {
 	return func(m *model) { m.columns = true }
@@ -96,6 +133,7 @@ var (
 	statusStyle          = lipgloss.NewStyle().Foreground(lipgloss.Color("42"))
 	errorStyle           = lipgloss.NewStyle().Foreground(lipgloss.Color("196"))
 	labelStyle           = lipgloss.NewStyle().Foreground(lipgloss.Color("39")).Bold(true)
+	warnStyle            = lipgloss.NewStyle().Foreground(lipgloss.Color("214")).Bold(true)
 )
 
 type itemsLoadedMsg struct {
@@ -114,11 +152,28 @@ type errMsg struct{ err error }
 
 type statusMsg string
 
+type actionDoneMsg struct{ status string }
+
 // previewDelay debounces child-pane preview loads while the user is still
 // moving the cursor, so each cursor step doesn't fire an API call.
 const previewDelay = 200 * time.Millisecond
 
 type previewMsg struct{ seq int }
+
+// refreshTickMsg/refreshedMsg drive a screen's background refresh. gen
+// ties them to one refresh chain of the frame showing screen, so a manual
+// reload or a re-pushed screen doesn't leave duplicate chains running.
+type refreshTickMsg struct {
+	screen *Screen
+	gen    int
+}
+
+type refreshedMsg struct {
+	screen *Screen
+	gen    int
+	items  []Item
+	err    error
+}
 
 type listItem struct {
 	itemIndex    int
@@ -135,6 +190,92 @@ type frame struct {
 	filtered []listItem
 	cursor   int
 	offset   int
+	// refreshGen identifies the frame's current background refresh chain.
+	refreshGen int
+	// table is set when any item has Cells; the widths below are the
+	// widest prefix, name and cell per column, for aligning rows.
+	table   bool
+	prefixW int
+	nameW   int
+	cellW   []int
+}
+
+func (f *frame) setItems(items []Item) {
+	f.items = items
+	f.names = make([]string, len(items))
+	f.table, f.prefixW, f.nameW, f.cellW = false, 0, 0, nil
+	for i, item := range items {
+		f.names[i] = item.Name
+		f.table = f.table || len(item.Cells) > 0
+		f.prefixW = max(f.prefixW, lipgloss.Width(item.Prefix))
+		f.nameW = max(f.nameW, lipgloss.Width(item.Name))
+		for ci, cell := range item.Cells {
+			if ci == len(f.cellW) {
+				f.cellW = append(f.cellW, 0)
+			}
+			f.cellW[ci] = max(f.cellW[ci], lipgloss.Width(cell))
+		}
+	}
+}
+
+// padRight pads s with spaces to display width w.
+func padRight(s string, w int) string {
+	if d := w - lipgloss.Width(s); d > 0 {
+		return s + strings.Repeat(" ", d)
+	}
+	return s
+}
+
+// replaceItems swaps in refreshed items, keeping the cursor on the item it
+// was on (the same-named item nearest the old position). It reports
+// whether the selection had to move to a different item.
+func (f *frame) replaceItems(items []Item, height int) bool {
+	oldName, hadSel := "", false
+	if it, ok := frameSelected(f); ok {
+		oldName, hadSel = it.Name, true
+	}
+	oldCursor := f.cursor
+	f.setItems(items)
+	f.applyFilter(height)
+	if !hadSel {
+		return false
+	}
+	best := -1
+	for i, li := range f.filtered {
+		if f.items[li.itemIndex].Name != oldName {
+			continue
+		}
+		if best < 0 || absInt(i-oldCursor) < absInt(best-oldCursor) {
+			best = i
+		}
+	}
+	if best < 0 {
+		return true
+	}
+	f.cursor = best
+	f.clampScroll(height)
+	return false
+}
+
+func absInt(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
+}
+
+// scheduleRefresh starts a new background refresh chain for the frame,
+// superseding any previous one.
+func scheduleRefresh(f *frame) tea.Cmd {
+	s := f.screen
+	if s.Refresh <= 0 {
+		return nil
+	}
+	f.refreshGen++
+	gen := f.refreshGen
+	return tea.Tick(s.Refresh, func(time.Time) tea.Msg {
+		return refreshTickMsg{screen: s, gen: gen}
+	})
 }
 
 func (f *frame) applyFilter(height int) {
@@ -198,6 +339,15 @@ type model struct {
 	isKV        bool
 	rawView     bool
 	viewport    viewport.Model
+
+	// pendingAction is the detail-view action awaiting confirmation;
+	// actionRunning is set while its Run is in flight.
+	pendingAction *Action
+	actionInput   textinput.Model
+	actionRunning bool
+	// flash is shown in place of the "Loaded N" status after the next
+	// list load, so an action's result survives the reload it triggers.
+	flash string
 
 	width  int
 	height int
@@ -283,6 +433,34 @@ func (m *model) popScreen() {
 	m.focused().clampScroll(m.listHeight())
 }
 
+func (m *model) frameIndex(s *Screen) int {
+	for i := range m.stack {
+		if m.stack[i].screen == s {
+			return i
+		}
+	}
+	return -1
+}
+
+// dropBelow discards the frames below frame i after its selection moved to
+// a different item on refresh, since they showed the old selection.
+func (m *model) dropBelow(i int) {
+	if len(m.stack) <= i+1 {
+		return
+	}
+	if m.focus > i {
+		m.focus = i
+		if m.state == stateDetail || m.pendingAction != nil {
+			// The open detail belonged to a dropped pane.
+			m.state = stateList
+			m.pendingAction = nil
+		}
+	}
+	m.stack = m.stack[:i+1]
+	m.seq++
+	m.loading = false
+}
+
 // truncateToFocus discards frames deeper than the focused one. In columns
 // mode child panes become stale whenever the focused pane's selection
 // changes, so they are dropped until the user descends again.
@@ -342,7 +520,7 @@ func (m *model) schedulePreview() tea.Cmd {
 		return nil
 	}
 	item, ok := frameSelected(m.focused())
-	if !ok || item.Child == nil {
+	if !ok || item.Child == nil || item.NoPreview {
 		return nil
 	}
 	m.previewSeq++
@@ -354,11 +532,11 @@ func (m *model) schedulePreview() tea.Cmd {
 
 func (m *model) resizeViewport() {
 	if m.columns {
-		// The detail is rendered as the rightmost pane, next to up to two
-		// ancestor list panes.
+		// The detail is rendered as the rightmost pane, next to up to
+		// maxPanes-1 ancestor list panes.
 		k := len(m.stack)
-		if k > 2 {
-			k = 2
+		if k > maxPanes-1 {
+			k = maxPanes - 1
 		}
 		widths := paneWidths(m.width, k+1)
 		m.viewport.Width = widths[k]
@@ -520,16 +698,42 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.loading = false
 		f := m.deepest()
-		f.items = msg.items
-		f.names = make([]string, len(f.items))
-		for i, item := range f.items {
-			f.names[i] = item.Name
-		}
+		f.setItems(msg.items)
 		m.err = nil
 		f.applyFilter(m.listHeight())
 		m.status = fmt.Sprintf("Loaded %d %s", len(f.items), f.screen.Noun)
+		if m.flash != "" {
+			m.status = m.flash
+			m.flash = ""
+		}
 		// Preview one level below the focused pane (initial load / reload).
-		return m, m.schedulePreview()
+		return m, tea.Batch(m.schedulePreview(), scheduleRefresh(f))
+
+	case refreshTickMsg:
+		i := m.frameIndex(msg.screen)
+		if i < 0 || m.stack[i].refreshGen != msg.gen {
+			return m, nil // screen left the stack or chain superseded
+		}
+		s, gen, ctx := msg.screen, msg.gen, m.ctx
+		return m, func() tea.Msg {
+			items, err := s.List(ctx)
+			return refreshedMsg{screen: s, gen: gen, items: items, err: err}
+		}
+
+	case refreshedMsg:
+		i := m.frameIndex(msg.screen)
+		if i < 0 || m.stack[i].refreshGen != msg.gen {
+			return m, nil
+		}
+		f := &m.stack[i]
+		if msg.err != nil {
+			m.err = fmt.Errorf("auto-refresh: %w", msg.err)
+			return m, scheduleRefresh(f)
+		}
+		if f.replaceItems(msg.items, m.listHeight()) {
+			m.dropBelow(i)
+		}
+		return m, tea.Batch(scheduleRefresh(f), m.schedulePreview())
 
 	case valueMsg:
 		if msg.seq != m.seq {
@@ -546,7 +750,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.seq != m.previewSeq || m.state != stateList {
 			return m, nil
 		}
-		if item, ok := frameSelected(m.deepest()); ok && item.Child != nil && m.focus == len(m.stack)-1 {
+		if item, ok := frameSelected(m.deepest()); ok && item.Child != nil && !item.NoPreview && m.focus == len(m.stack)-1 {
 			return m, m.pushPreview(item.Child())
 		}
 		return m, nil
@@ -555,8 +759,18 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.status = string(msg)
 		return m, nil
 
+	case actionDoneMsg:
+		// The item's state changed: back to the list and reload it.
+		m.actionRunning = false
+		m.state = stateList
+		m.truncateToFocus()
+		cmd := m.loadCurrent()
+		m.flash = msg.status
+		return m, cmd
+
 	case errMsg:
 		m.loading = false
+		m.actionRunning = false
 		m.err = msg.err
 		return m, nil
 
@@ -682,9 +896,21 @@ func (m model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) updateDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
-	case "ctrl+c":
+	if msg.String() == "ctrl+c" {
 		return m, tea.Quit
+	}
+	if m.actionRunning {
+		return m, nil
+	}
+	if m.pendingAction != nil {
+		return m.updateActionPrompt(msg)
+	}
+	for i := range m.detail.Actions {
+		if a := &m.detail.Actions[i]; msg.String() == a.Key {
+			return m, m.startAction(a)
+		}
+	}
+	switch msg.String() {
 	case "esc", "q":
 		m.state = stateList
 		m.status = ""
@@ -707,6 +933,51 @@ func (m model) updateDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	var cmd tea.Cmd
 	m.viewport, cmd = m.viewport.Update(msg)
+	return m, cmd
+}
+
+func (m *model) startAction(a *Action) tea.Cmd {
+	m.pendingAction = a
+	m.status = ""
+	m.err = nil
+	if a.Prompt == "" {
+		return nil
+	}
+	input := textinput.New()
+	input.Placeholder = a.Prompt
+	input.Prompt = ""
+	input.Focus()
+	m.actionInput = input
+	return textinput.Blink
+}
+
+func (m model) updateActionPrompt(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	a := m.pendingAction
+	switch msg.String() {
+	case "esc":
+		m.pendingAction = nil
+		m.status = "Cancelled " + a.Label
+		return m, nil
+	case "enter":
+		m.pendingAction = nil
+		m.actionRunning = true
+		m.loading = true
+		input := strings.TrimSpace(m.actionInput.Value())
+		ctx := m.ctx
+		run := func() tea.Msg {
+			status, err := a.Run(ctx, input)
+			if err != nil {
+				return errMsg{fmt.Errorf("%s failed: %w", a.Label, err)}
+			}
+			return actionDoneMsg{status: status}
+		}
+		return m, tea.Batch(run, m.spin.Tick)
+	}
+	if a.Prompt == "" {
+		return m, nil
+	}
+	var cmd tea.Cmd
+	m.actionInput, cmd = m.actionInput.Update(msg)
 	return m, cmd
 }
 
@@ -766,7 +1037,7 @@ func (m model) viewList() string {
 	if len(m.stack) > 1 {
 		escLabel = "esc: back"
 	}
-	b.WriteString(helpStyle.Render("↑/↓: move  enter: open  ctrl+y: copy  ctrl+r: reload  " + escLabel))
+	b.WriteString(m.listHelp("↑/↓: move  enter: open  ctrl+y: copy  ctrl+r: reload  " + escLabel))
 	return b.String()
 }
 
@@ -779,28 +1050,49 @@ func (m model) renderLine(f *frame, i int, focused bool) string {
 	if item.Meta != "" {
 		meta = " " + metaStyle.Render("("+item.Meta+")")
 	}
+	prefix := item.Prefix
+	if f.table {
+		// Table rows: aligned prefix, name, and columns. The first column
+		// is shown at normal brightness, the rest dimmed; the last one
+		// isn't padded so lines don't carry trailing blanks.
+		prefix = padRight(prefix, f.prefixW)
+		var b strings.Builder
+		b.WriteString(strings.Repeat(" ", f.nameW-lipgloss.Width(item.Name)))
+		for ci, cell := range item.Cells {
+			b.WriteString("  ")
+			if ci < len(item.Cells)-1 {
+				cell = padRight(cell, f.cellW[ci])
+			}
+			if ci == 0 {
+				b.WriteString(cell)
+			} else {
+				b.WriteString(metaStyle.Render(cell))
+			}
+		}
+		meta = b.String()
+	}
 	if i == f.cursor {
 		if focused {
 			name := lipgloss.StyleRunes(item.Name, li.matchedRunes, selectedMatchedStyle, selectedStyle)
-			return selectedStyle.Render("> ") + name + meta
+			return selectedStyle.Render("> ") + prefix + name + meta
 		}
-		return metaStyle.Render("> "+item.Name) + meta
+		return metaStyle.Render("> ") + prefix + metaStyle.Render(item.Name) + meta
 	}
 	name := lipgloss.StyleRunes(item.Name, li.matchedRunes, matchedStyle, normalStyle)
-	return "  " + name + meta
+	return "  " + prefix + name + meta
 }
 
 func (m model) viewColumns() string {
-	// Show a window of up to three consecutive frames that includes both
-	// the focused and, when possible, the deepest frame.
-	ws := len(m.stack) - 3
+	// Show a window of up to maxPanes consecutive frames that includes
+	// both the focused and, when possible, the deepest frame.
+	ws := len(m.stack) - maxPanes
 	if ws < 0 {
 		ws = 0
 	}
 	if m.focus < ws {
 		ws = m.focus
 	}
-	end := ws + 3
+	end := ws + maxPanes
 	if end > len(m.stack) {
 		end = len(m.stack)
 	}
@@ -824,7 +1116,7 @@ func (m model) viewColumns() string {
 	b.WriteString("\n")
 	b.WriteString(m.statusLine())
 	b.WriteString("\n")
-	b.WriteString(helpStyle.Render("↑/↓: move  ←/→: pane  enter: open  ctrl+y: copy  ctrl+r: reload  esc: back"))
+	b.WriteString(m.listHelp("↑/↓: move  ←/→: pane  enter: open  ctrl+y: copy  ctrl+r: reload  esc: back"))
 	return b.String()
 }
 
@@ -837,7 +1129,11 @@ func (m model) renderPane(f *frame, w, h int, focused, loading bool) string {
 		titleSt = titleStyle
 	}
 	rows := make([]string, 0, h)
-	rows = append(rows, tp(titleSt.Render(f.screen.Title)))
+	title := f.screen.Title
+	if f.screen.Refresh > 0 {
+		title += " ⟳"
+	}
+	rows = append(rows, tp(titleSt.Render(title)))
 	rows = append(rows, tp(f.input.View()))
 
 	itemH := h - 2
@@ -868,25 +1164,25 @@ func sepPane(h int) string {
 }
 
 // paneWidths splits the total width among k panes (plus k-1 one-column
-// separators): narrow parent panes, a wide rightmost pane.
+// separators): narrow parent panes, and a rightmost pane twice as wide.
 func paneWidths(total, k int) []int {
 	avail := total - (k - 1)
 	if avail < k {
 		avail = k
 	}
-	switch k {
-	case 1:
-		return []int{avail}
-	case 2:
-		w := avail / 3
-		return []int{w, avail - w}
-	default:
-		w := avail / 4
-		return []int{w, w, avail - 2*w}
+	w := avail / (k + 1)
+	widths := make([]int, k)
+	for i := range widths {
+		widths[i] = w
 	}
+	widths[k-1] = avail - (k-1)*w
+	return widths
 }
 
 func (m model) detailHelp() string {
+	if m.pendingAction != nil {
+		return helpStyle.Render("enter: confirm  esc: cancel")
+	}
 	help := "y/c: copy"
 	if m.detail.Sensitive {
 		help += "  s: reveal/mask"
@@ -895,7 +1191,30 @@ func (m model) detailHelp() string {
 		help += "  t: kv/raw"
 	}
 	help += "  esc: back  ctrl+c: quit"
-	return help
+	if len(m.detail.Actions) > 0 {
+		return warnStyle.Render(actionKeys(m.detail.Actions)) + "  " + helpStyle.Render(help)
+	}
+	return helpStyle.Render(help)
+}
+
+// listHelp renders the list help line. When the selected item has
+// actions, it leads with how to run them, highlighted, since actions are
+// only reachable from the item's detail.
+func (m model) listHelp(base string) string {
+	item, ok := m.selectedItem()
+	if !ok || len(item.Actions) == 0 {
+		return helpStyle.Render(base)
+	}
+	return truncate(warnStyle.Render("enter, then "+actionKeys(item.Actions))+"  "+helpStyle.Render(base), m.width)
+}
+
+// actionKeys lists actions as "a: approve / x: reject".
+func actionKeys(actions []Action) string {
+	keys := make([]string, len(actions))
+	for i, a := range actions {
+		keys[i] = a.Key + ": " + a.Label
+	}
+	return strings.Join(keys, " / ")
 }
 
 func (m model) detailValueLabel() string {
@@ -920,15 +1239,15 @@ func (m model) viewDetail() string {
 
 	b.WriteString(m.statusLine())
 	b.WriteString("\n")
-	b.WriteString(helpStyle.Render(m.detailHelp()))
+	b.WriteString(truncate(m.detailHelp(), m.width))
 	return b.String()
 }
 
 // viewDetailColumns keeps the column layout while a detail is open: up to
-// two ancestor list panes stay on the left and the detail fills the
+// maxPanes-1 ancestor list panes stay on the left and the detail fills the
 // rightmost pane.
 func (m model) viewDetailColumns() string {
-	start := len(m.stack) - 2
+	start := len(m.stack) - (maxPanes - 1)
 	if start < 0 {
 		start = 0
 	}
@@ -951,7 +1270,7 @@ func (m model) viewDetailColumns() string {
 	b.WriteString("\n")
 	b.WriteString(m.statusLine())
 	b.WriteString("\n")
-	b.WriteString(helpStyle.Render(m.detailHelp()))
+	b.WriteString(truncate(m.detailHelp(), m.width))
 	return b.String()
 }
 
@@ -978,6 +1297,16 @@ func (m model) renderDetailPane(w, h int) string {
 }
 
 func (m model) statusLine() string {
+	if m.actionRunning {
+		return m.spin.View() + " running..."
+	}
+	if a := m.pendingAction; a != nil {
+		prompt := warnStyle.Render(fmt.Sprintf("%s %s?", capitalize(a.Label), m.detail.Name))
+		if a.Prompt != "" {
+			prompt += " " + m.actionInput.View()
+		}
+		return truncate(prompt, m.width)
+	}
 	if m.err != nil {
 		return truncate(errorStyle.Render("Error: "+m.err.Error()), m.width)
 	}
@@ -989,6 +1318,13 @@ func (m model) statusLine() string {
 		return metaStyle.Render(fmt.Sprintf("%d/%d %s", len(f.filtered), len(f.items), f.screen.Noun))
 	}
 	return ""
+}
+
+func capitalize(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 func truncate(s string, width int) string {

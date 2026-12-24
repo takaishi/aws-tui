@@ -143,6 +143,63 @@ builds:
       - goos: linux
         goarch: arm
         goarm: "7"
+  - id: aws-codepipeline-tui
+    main: ./cmd/aws-codepipeline-tui
+    binary: aws-codepipeline-tui
+    ldflags:
+      - -s -w
+      - -X main.Version={{.Version}}
+      - -X main.Revision={{.ShortCommit}}
+    env:
+      - CGO_ENABLED=0
+    ignore:
+      - goos: windows
+        goarch: "386"
+      - goos: darwin
+        goarch: "386"
+      - goos: linux
+        goarch: "386"
+      - goos: linux
+        goarch: arm
+        goarm: "7"
+  - id: aws-codebuild-tui
+    main: ./cmd/aws-codebuild-tui
+    binary: aws-codebuild-tui
+    ldflags:
+      - -s -w
+      - -X main.Version={{.Version}}
+      - -X main.Revision={{.ShortCommit}}
+    env:
+      - CGO_ENABLED=0
+    ignore:
+      - goos: windows
+        goarch: "386"
+      - goos: darwin
+        goarch: "386"
+      - goos: linux
+        goarch: "386"
+      - goos: linux
+        goarch: arm
+        goarm: "7"
+  - id: aws-tui
+    main: ./cmd/aws-tui
+    binary: aws-tui
+    ldflags:
+      - -s -w
+      - -X main.Version={{.Version}}
+      - -X main.Revision={{.ShortCommit}}
+    env:
+      - CGO_ENABLED=0
+    ignore:
+      - goos: windows
+        goarch: "386"
+      - goos: darwin
+        goarch: "386"
+      - goos: linux
+        goarch: "386"
+      - goos: linux
+        goarch: arm
+        goarm: "7"
 archives:
   - id: aws-parameter-store-tui
     ids:
@@ -227,6 +284,45 @@ archives:
       - aws-cloudwatch-logs-tui
     name_template: >-
       aws-cloudwatch-logs-tui_
+      {{- title .Os }}_
+      {{- if eq .Arch "amd64" }}x86_64
+      {{- else if eq .Arch "386" }}i386
+      {{- else }}{{ .Arch }}{{ end }}
+    files:
+      - README.md
+      - LICENSE
+      - CREDITS
+  - id: aws-codepipeline-tui
+    ids:
+      - aws-codepipeline-tui
+    name_template: >-
+      aws-codepipeline-tui_
+      {{- title .Os }}_
+      {{- if eq .Arch "amd64" }}x86_64
+      {{- else if eq .Arch "386" }}i386
+      {{- else }}{{ .Arch }}{{ end }}
+    files:
+      - README.md
+      - LICENSE
+      - CREDITS
+  - id: aws-codebuild-tui
+    ids:
+      - aws-codebuild-tui
+    name_template: >-
+      aws-codebuild-tui_
+      {{- title .Os }}_
+      {{- if eq .Arch "amd64" }}x86_64
+      {{- else if eq .Arch "386" }}i386
+      {{- else }}{{ .Arch }}{{ end }}
+    files:
+      - README.md
+      - LICENSE
+      - CREDITS
+  - id: aws-tui
+    ids:
+      - aws-tui
+    name_template: >-
+      aws-tui_
       {{- title .Os }}_
       {{- if eq .Arch "amd64" }}x86_64
       {{- else if eq .Arch "386" }}i386
@@ -339,4 +435,43 @@ homebrew_casks:
       name: goreleaserbot
       email: goreleaser@carlosbecker.com
     description: "TUI for browsing Amazon CloudWatch Logs groups and streams"
+    homepage: "https://github.com/takaishi/aws-tui"
+  - name: aws-codepipeline-tui
+    ids:
+      - aws-codepipeline-tui
+    directory: Casks
+    repository:
+      owner: takaishi
+      name: homebrew-tap
+      token: "{{ .Env.GITHUB_TOKEN }}"
+    commit_author:
+      name: goreleaserbot
+      email: goreleaser@carlosbecker.com
+    description: "TUI for browsing AWS CodePipeline pipelines and responding to manual approvals"
+    homepage: "https://github.com/takaishi/aws-tui"
+  - name: aws-codebuild-tui
+    ids:
+      - aws-codebuild-tui
+    directory: Casks
+    repository:
+      owner: takaishi
+      name: homebrew-tap
+      token: "{{ .Env.GITHUB_TOKEN }}"
+    commit_author:
+      name: goreleaserbot
+      email: goreleaser@carlosbecker.com
+    description: "TUI for browsing AWS CodeBuild projects, builds, and logs"
+    homepage: "https://github.com/takaishi/aws-tui"
+  - name: aws-tui
+    ids:
+      - aws-tui
+    directory: Casks
+    repository:
+      owner: takaishi
+      name: homebrew-tap
+      token: "{{ .Env.GITHUB_TOKEN }}"
+    commit_author:
+      name: goreleaserbot
+      email: goreleaser@carlosbecker.com
+    description: "Wrapper CLI for the aws-tui collection of TUI tools"
     homepage: "https://github.com/takaishi/aws-tui"
