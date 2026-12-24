@@ -49,7 +49,7 @@ aws-tui <command> [--profile <profile>] [--region <region>]
 | `aws-tui ec2` | `aws-ec2-tui` |
 | `aws-tui route53` | `aws-route53-tui` |
 | `aws-tui cloudwatch-logs` | `aws-cloudwatch-logs-tui` |
-| `aws-tui codepipeline [--pipeline <pipeline>] [--refresh <interval>]` | `aws-codepipeline-tui` |
+| `aws-tui codepipeline [--profile <profile>[,<profile>...]] [--pipeline [<profile>/]<pipeline>] [--refresh <interval>]` | `aws-codepipeline-tui` |
 | `aws-tui codebuild [--project <project>]` | `aws-codebuild-tui` |
 
 Run `aws-tui <command> --help` for a command's flags.
@@ -355,10 +355,19 @@ Prebuilt binaries are also available on the [releases page](https://github.com/t
 ### Usage
 
 ```bash
-aws-codepipeline-tui [--profile <profile>] [--region <region>] [--pipeline <pipeline>] [--refresh <interval>]
+aws-codepipeline-tui [--profile <profile>[,<profile>...]] [--region <region>] [--pipeline [<profile>/]<pipeline>] [--refresh <interval>]
 ```
 
 With `--pipeline`, the TUI starts directly at that pipeline's stages.
+
+To see the pipelines of several AWS accounts at once, give several profiles, comma-separated or by repeating the flag (`AWS_PROFILE=dev,prod` works too):
+
+```bash
+aws-codepipeline-tui --profile dev,prod
+aws-codepipeline-tui --profile dev --profile prod
+```
+
+Their pipelines are listed together in one table, each named `<profile>/<pipeline>`, so typing a profile name filters to that account. Each profile uses its own region from `~/.aws/config` unless `--region` is given, which then applies to all of them. If an account's pipelines cannot be listed (for example, its SSO session has expired), that account shows a single `✗` row with the error while the others are listed as usual. With several profiles, `--pipeline` takes `<profile>/<pipeline>`.
 
 Views refresh automatically in the background, keeping the cursor and filter: the pipeline view and running executions every `--refresh` (default `10s`), and the pipeline list and execution history every three times that (the pipeline list makes one API call per pipeline). Panes that auto-refresh show `⟳` in their title. `--refresh 0` turns it off.
 

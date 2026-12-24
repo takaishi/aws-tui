@@ -12,9 +12,9 @@ var Version = "dev"
 var Revision = "HEAD"
 
 type CLI struct {
-	Profile  string        `name:"profile" help:"AWS profile to use" env:"AWS_PROFILE"`
-	Region   string        `name:"region" help:"AWS region to use" env:"AWS_REGION"`
-	Pipeline string        `name:"pipeline" help:"start from the stages of this pipeline"`
+	Profiles []string      `name:"profile" help:"AWS profile to use; repeat or comma-separate to list pipelines of several accounts together" env:"AWS_PROFILE" sep:","`
+	Region   string        `name:"region" help:"AWS region to use (for every profile)" env:"AWS_REGION"`
+	Pipeline string        `name:"pipeline" help:"start from the stages of this pipeline (<profile>/<pipeline> with several profiles)"`
 	Refresh  time.Duration `name:"refresh" default:"10s" help:"auto-refresh interval of pipeline/execution views (pipeline and history lists refresh at 3x); 0 disables"`
 	Version  VersionFlag   `name:"version" help:"show version"`
 }

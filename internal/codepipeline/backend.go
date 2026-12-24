@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -21,41 +22,99 @@ func pipelinesScreen(c *Client, region string) *ui.Screen {
 		Noun:    "pipelines",
 		Refresh: c.listRefresh(),
 		List: func(ctx context.Context) ([]ui.Item, error) {
-			pipelines, err := c.ListPipelines(ctx)
-			if err != nil {
-				return nil, err
+			return pipelineItems(ctx, c, "")
+		},
+	}
+}
+
+// multiPipelinesScreen lists the pipelines of several accounts as one
+// table. Rows are named <profile>/<pipeline>, so the filter matches the
+// profile too and same-named pipelines of different accounts stay
+// distinct. An account whose pipelines cannot be listed (e.g. expired SSO
+// session) shows one error row instead of failing the whole list.
+func multiPipelinesScreen(accounts []*account) *ui.Screen {
+	labels := make([]string, len(accounts))
+	for i, a := range accounts {
+		labels[i] = a.profile
+	}
+	return &ui.Screen{
+		Title:   fmt.Sprintf("AWS CodePipeline (%s)", strings.Join(labels, ", ")),
+		Noun:    "pipelines",
+		Refresh: accounts[0].client.listRefresh(),
+		List: func(ctx context.Context) ([]ui.Item, error) {
+			results := make([][]ui.Item, len(accounts))
+			var wg sync.WaitGroup
+			for i, a := range accounts {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					items, err := pipelineItems(ctx, a.client, a.profile+"/")
+					if err != nil {
+						items = []ui.Item{accountErrorItem(a, err)}
+					}
+					results[i] = items
+				}()
 			}
-			names := make([]string, len(pipelines))
-			for i, p := range pipelines {
-				names[i] = aws.ToString(p.Name)
-			}
-			statuses := make(map[string]*pipelineStatus, len(names))
-			for _, name := range names {
-				statuses[name] = &pipelineStatus{}
-			}
-			// Each goroutine writes only its own pre-allocated status.
-			forEachPipeline(names, func(name string) {
-				statuses[name].load(ctx, c, name)
-			})
-			now := time.Now()
-			items := make([]ui.Item, 0, len(pipelines))
-			for _, name := range names {
-				icon, cells := statuses[name].summary(now)
-				items = append(items, ui.Item{
-					Name:   name,
-					Prefix: icon + " ",
-					Cells:  cells,
-					// Opening a pipeline costs two API calls and auto-
-					// refreshes; only do that on enter/→.
-					NoPreview: true,
-					Child: func() *ui.Screen {
-						return pipelineScreen(c, name, name)
-					},
-				})
+			wg.Wait()
+			var items []ui.Item
+			for _, r := range results {
+				items = append(items, r...)
 			}
 			return items, nil
 		},
 	}
+}
+
+func accountErrorItem(a *account, err error) ui.Item {
+	return ui.Item{
+		Name:   a.profile,
+		Prefix: statusIcon("Failed") + " ",
+		Cells:  []string{"pipelines unavailable: " + firstLine(err.Error())},
+		Fields: []ui.Field{
+			{Label: "Profile", Value: a.profile},
+			{Label: "Region", Value: a.region},
+			{Label: "Error", Value: err.Error()},
+		},
+	}
+}
+
+// pipelineItems lists one account's pipelines with their latest
+// execution. Row names are prefix + pipeline name.
+func pipelineItems(ctx context.Context, c *Client, prefix string) ([]ui.Item, error) {
+	pipelines, err := c.ListPipelines(ctx)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, len(pipelines))
+	for i, p := range pipelines {
+		names[i] = aws.ToString(p.Name)
+	}
+	statuses := make(map[string]*pipelineStatus, len(names))
+	for _, name := range names {
+		statuses[name] = &pipelineStatus{}
+	}
+	// Each goroutine writes only its own pre-allocated status.
+	forEachPipeline(names, func(name string) {
+		statuses[name].load(ctx, c, name)
+	})
+	now := time.Now()
+	items := make([]ui.Item, 0, len(pipelines))
+	for _, name := range names {
+		icon, cells := statuses[name].summary(now)
+		label := prefix + name
+		items = append(items, ui.Item{
+			Name:   label,
+			Prefix: icon + " ",
+			Cells:  cells,
+			// Opening a pipeline costs two API calls and auto-
+			// refreshes; only do that on enter/→.
+			NoPreview: true,
+			Child: func() *ui.Screen {
+				return pipelineScreen(c, label, name)
+			},
+		})
+	}
+	return items, nil
 }
 
 // pipelineStatus is what the pipeline list shows for one pipeline: its

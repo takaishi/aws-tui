@@ -103,13 +103,15 @@ func (c *cloudwatchLogsCmd) Run(ctx context.Context) error {
 }
 
 type codePipelineCmd struct {
-	awsFlags
-	Pipeline string        `name:"pipeline" help:"start from the stages of this pipeline"`
+	// Profiles replaces awsFlags.Profile: codepipeline takes several.
+	Profiles []string      `name:"profile" help:"AWS profile to use; repeat or comma-separate to list pipelines of several accounts together" env:"AWS_PROFILE" sep:","`
+	Region   string        `name:"region" help:"AWS region to use (for every profile)" env:"AWS_REGION"`
+	Pipeline string        `name:"pipeline" help:"start from the stages of this pipeline (<profile>/<pipeline> with several profiles)"`
 	Refresh  time.Duration `name:"refresh" default:"10s" help:"auto-refresh interval of pipeline/execution views (pipeline and history lists refresh at 3x); 0 disables"`
 }
 
 func (c *codePipelineCmd) Run(ctx context.Context) error {
-	return codepipeline.New(&codepipeline.CLI{Profile: c.Profile, Region: c.Region, Pipeline: c.Pipeline, Refresh: c.Refresh}).Run(ctx)
+	return codepipeline.New(&codepipeline.CLI{Profiles: c.Profiles, Region: c.Region, Pipeline: c.Pipeline, Refresh: c.Refresh}).Run(ctx)
 }
 
 type codeBuildCmd struct {
