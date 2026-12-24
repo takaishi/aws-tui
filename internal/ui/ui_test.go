@@ -505,3 +505,26 @@ func TestTableAlignment(t *testing.T) {
 		}
 	}
 }
+
+func TestWithFilter(t *testing.T) {
+	items := []Item{{Name: "api-production"}, {Name: "web-production"}, {Name: "api-staging"}}
+	root := &Screen{
+		Title: "root",
+		Noun:  "items",
+		List:  func(ctx context.Context) ([]Item, error) { return items, nil },
+	}
+	m := newModel(context.Background(), root)
+	WithFilter("api")(&m)
+	m.width, m.height = 80, 24
+
+	mm, _ := m.Update(itemsLoadedMsg{seq: m.seq, items: items})
+	m = mm.(model)
+
+	var got []string
+	for _, li := range m.stack[0].filtered {
+		got = append(got, m.stack[0].items[li.itemIndex].Name)
+	}
+	if len(got) != 2 || !strings.HasPrefix(got[0], "api-") || !strings.HasPrefix(got[1], "api-") {
+		t.Errorf("filtered = %q, want the two api-* items", got)
+	}
+}

@@ -17,6 +17,21 @@ type CLI struct {
 	Pipeline string        `name:"pipeline" help:"start from the stages of this pipeline (<profile>/<pipeline> with several profiles)"`
 	Refresh  time.Duration `name:"refresh" default:"10s" help:"auto-refresh interval of pipeline/execution views (pipeline and history lists refresh at 3x); 0 disables"`
 	Version  VersionFlag   `name:"version" help:"show version"`
+	Query    QueryFlag     `name:"query" short:"q" placeholder:"QUERY" help:"pre-fill the pipeline list's filter with this search query"`
+}
+
+// QueryFlag is a search query. Unlike a plain string flag, it takes the
+// next argument as its value even when it starts with "-" (e.g. "-q -tf"
+// to search for "-tf"), which kong would otherwise reject as a flag.
+type QueryFlag string
+
+func (q *QueryFlag) Decode(ctx *kong.DecodeContext) error {
+	t := ctx.Scan.Pop()
+	if t.IsEOL() {
+		return fmt.Errorf("--query: expected a search query")
+	}
+	*q = QueryFlag(fmt.Sprint(t.Value))
+	return nil
 }
 
 type VersionFlag string
