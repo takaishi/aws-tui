@@ -528,3 +528,37 @@ func TestWithFilter(t *testing.T) {
 		t.Errorf("filtered = %q, want the two api-* items", got)
 	}
 }
+
+func TestPartialErrorWarning(t *testing.T) {
+	items := []Item{{Name: "a"}, {Name: "b"}}
+	warn := &PartialError{Err: fmt.Errorf("skipped prod (not logged in)")}
+	root := &Screen{
+		Title: "root",
+		Noun:  "items",
+		List:  func(ctx context.Context) ([]Item, error) { return items, warn },
+	}
+	m := newModel(context.Background(), root)
+	m.columns = true
+	m.width, m.height = 80, 24
+
+	msg := listCmd(context.Background(), root, m.seq)()
+	loaded, ok := msg.(itemsLoadedMsg)
+	if !ok {
+		t.Fatalf("listCmd = %T, want itemsLoadedMsg", msg)
+	}
+	mm, _ := m.Update(loaded)
+	m = mm.(model)
+	if got := len(m.stack[0].items); got != 2 {
+		t.Errorf("items = %d, want 2", got)
+	}
+	if got := ansi.Strip(m.statusLine()); !strings.Contains(got, "skipped prod (not logged in)") {
+		t.Errorf("status line = %q, want the warning", got)
+	}
+
+	// A later refresh that loads everything clears the warning.
+	mm, _ = m.Update(refreshedMsg{screen: root, gen: m.stack[0].refreshGen, items: items})
+	m = mm.(model)
+	if got := ansi.Strip(m.statusLine()); strings.Contains(got, "skipped") {
+		t.Errorf("status line after clean refresh = %q, want no warning", got)
+	}
+}

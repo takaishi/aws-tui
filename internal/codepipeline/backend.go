@@ -43,39 +43,53 @@ func multiPipelinesScreen(accounts []*account) *ui.Screen {
 		Refresh: accounts[0].client.listRefresh(),
 		List: func(ctx context.Context) ([]ui.Item, error) {
 			results := make([][]ui.Item, len(accounts))
+			errs := make([]error, len(accounts))
 			var wg sync.WaitGroup
 			for i, a := range accounts {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					items, err := pipelineItems(ctx, a.client, a.profile+"/")
-					if err != nil {
-						items = []ui.Item{accountErrorItem(a, err)}
-					}
-					results[i] = items
+					results[i], errs[i] = pipelineItems(ctx, a.client, a.profile+"/")
 				}()
 			}
 			wg.Wait()
-			var items []ui.Item
-			for _, r := range results {
-				items = append(items, r...)
-			}
-			return items, nil
+			return mergeAccountItems(accounts, results, errs)
 		},
 	}
 }
 
-func accountErrorItem(a *account, err error) ui.Item {
-	return ui.Item{
-		Name:   a.profile,
-		Prefix: statusIcon("Failed") + " ",
-		Cells:  []string{"pipelines unavailable: " + firstLine(err.Error())},
-		Fields: []ui.Field{
-			{Label: "Profile", Value: a.profile},
-			{Label: "Region", Value: a.region},
-			{Label: "Error", Value: err.Error()},
-		},
+// accountErrorSummary shortens an account's list error for the status
+// line. The SDK wraps a failure to get credentials (an expired or missing
+// SSO login, typically) in "get identity: ..."; that becomes "not logged
+// in". Other errors keep their first line.
+func accountErrorSummary(err error) string {
+	if strings.Contains(err.Error(), "get identity:") {
+		return "not logged in"
 	}
+	return firstLine(err.Error())
+}
+
+// mergeAccountItems joins the accounts' pipeline lists. Accounts that
+// failed (e.g. not logged in to their SSO session) are left out and named
+// in a ui.PartialError; if every account failed, that is a plain error.
+func mergeAccountItems(accounts []*account, results [][]ui.Item, errs []error) ([]ui.Item, error) {
+	var items []ui.Item
+	var failed []string
+	for i, a := range accounts {
+		if errs[i] != nil {
+			failed = append(failed, fmt.Sprintf("%s (%s)", a.profile, accountErrorSummary(errs[i])))
+			continue
+		}
+		items = append(items, results[i]...)
+	}
+	if len(failed) == 0 {
+		return items, nil
+	}
+	err := fmt.Errorf("skipped %s", strings.Join(failed, ", "))
+	if len(failed) == len(accounts) {
+		return nil, err
+	}
+	return items, &ui.PartialError{Err: err}
 }
 
 // pipelineItems lists one account's pipelines with their latest

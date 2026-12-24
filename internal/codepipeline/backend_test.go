@@ -1,6 +1,7 @@
 package codepipeline
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -8,6 +9,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/codepipeline/types"
+
+	"github.com/takaishi/aws-tui/internal/ui"
 )
 
 var testNow = time.Date(2026, 10, 29, 12, 0, 0, 0, time.UTC)
@@ -174,5 +177,33 @@ func TestBuildExecutionFlow(t *testing.T) {
 	}
 	if flow[2].actions[0].detail != nil {
 		t.Error("Deploy did not run in this execution")
+	}
+}
+
+func TestMergeAccountItems(t *testing.T) {
+	accounts := []*account{{profile: "dev"}, {profile: "stg"}, {profile: "prod"}}
+	results := [][]ui.Item{{{Name: "dev/a"}, {Name: "dev/b"}}, nil, nil}
+	loginErr := errors.New("operation error CodePipeline: ListPipelines, get identity: get credentials: failed to refresh cached credentials")
+	otherErr := errors.New("AccessDeniedException: not authorized\nmore detail")
+
+	items, err := mergeAccountItems(accounts, results, []error{nil, loginErr, otherErr})
+	if len(items) != 2 || items[0].Name != "dev/a" {
+		t.Errorf("items = %v, want dev's two pipelines", items)
+	}
+	var pe *ui.PartialError
+	if !errors.As(err, &pe) {
+		t.Fatalf("err = %v, want *ui.PartialError", err)
+	}
+	if want := "skipped stg (not logged in), prod (AccessDeniedException: not authorized)"; err.Error() != want {
+		t.Errorf("err = %q, want %q", err.Error(), want)
+	}
+
+	if _, err := mergeAccountItems(accounts, results, []error{nil, nil, nil}); err != nil {
+		t.Errorf("all ok: err = %v", err)
+	}
+
+	_, err = mergeAccountItems(accounts, make([][]ui.Item, 3), []error{loginErr, loginErr, loginErr})
+	if err == nil || errors.As(err, &pe) {
+		t.Errorf("all failed: err = %v, want a plain error", err)
 	}
 }
