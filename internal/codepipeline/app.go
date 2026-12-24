@@ -30,6 +30,9 @@ type account struct {
 }
 
 func (app *App) Run(ctx context.Context) error {
+	if app.CLI.Query != "" && app.CLI.Pipeline != "" {
+		return fmt.Errorf("--query and --pipeline cannot be used together")
+	}
 	profiles := uniqueProfiles(app.CLI.Profiles)
 	accounts := make([]*account, 0, len(profiles))
 	for _, p := range profiles {
@@ -58,7 +61,7 @@ func (app *App) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return ui.Run(ctx, root, ui.WithColumns())
+	return ui.Run(ctx, root, ui.WithColumns(), ui.WithFilter(string(app.CLI.Query)))
 }
 
 // uniqueProfiles drops empty and repeated profile names, keeping order.

@@ -49,7 +49,7 @@ aws-tui <command> [--profile <profile>] [--region <region>]
 | `aws-tui ec2` | `aws-ec2-tui` |
 | `aws-tui route53` | `aws-route53-tui` |
 | `aws-tui cloudwatch-logs` | `aws-cloudwatch-logs-tui` |
-| `aws-tui codepipeline [--profile <profile>[,<profile>...]] [--pipeline [<profile>/]<pipeline>] [--refresh <interval>]` | `aws-codepipeline-tui` |
+| `aws-tui codepipeline [--profile <profile>[,<profile>...]] [--pipeline [<profile>/]<pipeline>] [--refresh <interval>] [--query <query>]` | `aws-codepipeline-tui` |
 | `aws-tui codebuild [--project <project>]` | `aws-codebuild-tui` |
 
 Run `aws-tui <command> --help` for a command's flags.
@@ -355,10 +355,12 @@ Prebuilt binaries are also available on the [releases page](https://github.com/t
 ### Usage
 
 ```bash
-aws-codepipeline-tui [--profile <profile>[,<profile>...]] [--region <region>] [--pipeline [<profile>/]<pipeline>] [--refresh <interval>]
+aws-codepipeline-tui [--profile <profile>[,<profile>...]] [--region <region>] [--pipeline [<profile>/]<pipeline>] [--refresh <interval>] [--query <query>]
 ```
 
 With `--pipeline`, the TUI starts directly at that pipeline's stages.
+
+With `--query` (`-q`), the pipeline list starts with its filter pre-filled, so only the pipelines that fuzzy-match it are shown (`aws-codepipeline-tui -q production`). The filter can be edited or cleared as usual. It cannot be combined with `--pipeline`.
 
 To see the pipelines of several AWS accounts at once, give several profiles, comma-separated or by repeating the flag (`AWS_PROFILE=dev,prod` works too):
 

@@ -1,6 +1,7 @@
 package codepipeline
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -77,5 +78,41 @@ func TestCLIProfiles(t *testing.T) {
 				t.Errorf("profiles = %q, want %q", got, uniqueProfiles(tt.want))
 			}
 		})
+	}
+}
+
+func TestCLIQuery(t *testing.T) {
+	cli := CLI{}
+	parser, err := kong.New(&cli)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"--query", "-tf"},
+		{"--query=-tf"},
+		{"-q", "-tf"},
+		{"-q", "--pipeline"},
+		{"-q-tf"},
+	} {
+		want := QueryFlag(args[len(args)-1])
+		if args[0] == "-q-tf" || args[0] == "--query=-tf" {
+			want = "-tf"
+		}
+		cli.Query = ""
+		if _, err := parser.Parse(args); err != nil {
+			t.Fatalf("parse %q: %v", args, err)
+		}
+		if cli.Query != want {
+			t.Errorf("parse %q: query = %q, want %q", args, cli.Query, want)
+		}
+	}
+
+	if _, err := parser.Parse([]string{"-q"}); err == nil {
+		t.Error("parse -q without a value: want error")
+	}
+
+	err = New(&CLI{Query: "prod", Pipeline: "deploy"}).Run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "cannot be used together") {
+		t.Errorf("Run error = %v, want query/--pipeline conflict", err)
 	}
 }

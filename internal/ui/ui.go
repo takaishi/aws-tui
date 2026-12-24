@@ -102,6 +102,15 @@ func WithColumns() Option {
 	return func(m *model) { m.columns = true }
 }
 
+// WithFilter pre-fills the root screen's filter with query, so the TUI
+// starts with its list already narrowed down.
+func WithFilter(query string) Option {
+	return func(m *model) {
+		m.stack[0].input.SetValue(query)
+		m.stack[0].input.CursorEnd()
+	}
+}
+
 // Run starts the TUI at the given root screen.
 func Run(ctx context.Context, root *Screen, opts ...Option) error {
 	m := newModel(ctx, root)
